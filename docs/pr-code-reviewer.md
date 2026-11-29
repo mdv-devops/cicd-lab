@@ -360,6 +360,7 @@ trap 'rm -rf "$CONFIG_DIR"' EXIT
 
 CONFIG_FILE="$CONFIG_DIR/gitleaks.toml"
 IGNORE_FILE="$CONFIG_DIR/.gitleaksignore"
+REPORT_FILE="$CONFIG_DIR/gitleaks-report.json"
 
 printf '%s\n' "$GITLEAKS_CONFIG" > "$CONFIG_FILE"
 touch "$IGNORE_FILE"
@@ -369,7 +370,32 @@ gitleaks version
 
 echo "=== Scanning repository ==="
 
-gitleaks dir . --config "$CONFIG_FILE" --gitleaks-ignore-path "$IGNORE_FILE" --ignore-gitleaks-allow --redact=100 --exit-code 1
+EXIT_CODE=0
+
+gitleaks dir . --config "$CONFIG_FILE" --gitleaks-ignore-path "$IGNORE_FILE" --ignore-gitleaks-allow --redact=100 --report-format json --report-path "$REPORT_FILE" --exit-code 1 || EXIT_CODE=$?
+
+if [[ "$EXIT_CODE" -ne 0 ]]; then
+    echo "=== Secret Scan FAILED ==="
+
+    if [[ -s "$REPORT_FILE" ]]; then
+        python3 - "$REPORT_FILE" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    findings = json.load(f)
+
+for index, finding in enumerate(findings or [], 1):
+    print(f"\nFinding #{index}")
+    print(f"  Rule:        {finding.get('RuleID')}")
+    print(f"  Description: {finding.get('Description')}")
+    print(f"  File:        {finding.get('File')}")
+    print(f"  Line:        {finding.get('StartLine')}")
+PY
+    fi
+
+    exit "$EXIT_CODE"
+fi
 
 echo "=== Secret Scan PASSED ==="
 ```
@@ -712,6 +738,11 @@ dotnet-sonarscanner end \
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
+
+if ! compgen -G "coverage/*/coverage.opencover.xml" > /dev/null; then
+    echo "No coverage files found. Skipping report generation."
+    exit 0
+fi
 
 /usr/local/bin/reportgenerator \
     "-reports:coverage/**/coverage.opencover.xml" \
