@@ -28,6 +28,7 @@ DB_PASSWORD_FILE="/etc/teamcity/db-password"
 
 SONAR_SCANNER_HOME="/opt/sonarscanner"
 SONAR_SCANNER_VERSION="11.3.0"
+GITLEAKS_VERSION="8.30.1"
 
 JAVA_HOME=""
 
@@ -37,10 +38,13 @@ echo "============================================================"
 echo " TeamCity Server + PostgreSQL
          L Build Agent
              L Tools
-                - .NET SDK 9
+                - .NET SDK 10
                 - SonarScanner for .NET
                 - ReportGenerator for .NET
-                - Trivy"
+                - Trivy
+                - Gitleaks
+                - Docker
+                - Cosign"
 echo "============================================================"
 echo
 
@@ -69,11 +73,11 @@ apt-get install -y \
     postgresql-contrib
 
 # ============================================================
-# Install .NET SDK 9
+# Install .NET SDK 10
 # ============================================================
 
 echo
-echo "Installing .NET SDK 9..."
+echo "Installing .NET SDK 10..."
 
 apt-get update
 
@@ -85,7 +89,7 @@ add-apt-repository -y ppa:dotnet/backports
 
 apt-get update
 
-apt-get install -y dotnet-sdk-9.0
+apt-get install -y dotnet-sdk-10.0
 
 echo
 echo ".NET SDK version:"
@@ -192,6 +196,46 @@ apt-get install -y trivy
 
 echo "Trivy installed:"
 trivy --version
+
+
+# ============================================================
+# Install Gitleaks
+# ============================================================
+
+echo
+echo "Installing Gitleaks ${GITLEAKS_VERSION}..."
+
+if [ -x /usr/local/bin/gitleaks ] && [ "$(/usr/local/bin/gitleaks version 2>/dev/null || true)" = "${GITLEAKS_VERSION}" ]; then
+    echo "Gitleaks ${GITLEAKS_VERSION} already installed."
+else
+    (
+        GITLEAKS_ARCH="$(dpkg --print-architecture)"
+        case "${GITLEAKS_ARCH}" in
+            amd64) GITLEAKS_ARCH="x64" ;;
+            arm64) ;;
+            *) echo "Unsupported architecture: ${GITLEAKS_ARCH}"; exit 1 ;;
+        esac
+
+        GITLEAKS_TMP="$(mktemp -d)"
+        trap 'rm -rf "${GITLEAKS_TMP}"' EXIT
+        cd "${GITLEAKS_TMP}"
+
+        GITLEAKS_ARCHIVE="gitleaks_${GITLEAKS_VERSION}_linux_${GITLEAKS_ARCH}.tar.gz"
+        GITLEAKS_CHECKSUMS="gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+        GITLEAKS_URL="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+
+        curl -fsSL --retry 5 -o "${GITLEAKS_ARCHIVE}" "${GITLEAKS_URL}/${GITLEAKS_ARCHIVE}"
+        curl -fsSL --retry 5 -o "${GITLEAKS_CHECKSUMS}" "${GITLEAKS_URL}/${GITLEAKS_CHECKSUMS}"
+
+        awk -v archive="${GITLEAKS_ARCHIVE}" '$2 == archive {print}' "${GITLEAKS_CHECKSUMS}" | sha256sum --check --strict
+
+        tar -xzf "${GITLEAKS_ARCHIVE}" gitleaks
+        install -o root -g root -m 0755 gitleaks /usr/local/bin/gitleaks
+    )
+fi
+
+echo "Gitleaks installed:"
+/usr/local/bin/gitleaks version
 
 
 # ============================================================
@@ -347,6 +391,19 @@ if ! grep -q "SonarScanner for .NET" <<< "${SCANNER_OUTPUT}"; then
 fi
 
 echo "SonarScanner installation OK."
+
+# ============================================================
+# Verify Gitleaks as TeamCity user
+# ============================================================
+
+echo
+echo "Checking Gitleaks as ${TEAMCITY_USER}..."
+GITLEAKS_INSTALLED_VERSION="$(runuser -u "${TEAMCITY_USER}" -- /usr/local/bin/gitleaks version)"
+if [ "${GITLEAKS_INSTALLED_VERSION}" != "${GITLEAKS_VERSION}" ]; then
+    echo "ERROR: Gitleaks version verification failed."
+    exit 1
+fi
+echo "Gitleaks installation OK: ${GITLEAKS_INSTALLED_VERSION}"
 
 # ============================================================
 # 4. Configure PostgreSQL
@@ -891,6 +948,10 @@ echo "  Home:    ${SONAR_SCANNER_HOME}"
 echo "  Binary:  /usr/local/bin/dotnet-sonarscanner"
 echo
 
+echo "Gitleaks:"
+echo "  Version: ${GITLEAKS_VERSION}"
+echo "  Binary:  /usr/local/bin/gitleaks"
+echo
 echo "PostgreSQL:"
 echo "  Host:     127.0.0.1"
 echo "  Port:     5432"
