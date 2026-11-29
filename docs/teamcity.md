@@ -106,6 +106,23 @@ VCS Root создаётся на уровне проекта и может ис�
 
 В нашем примере поле оставляем пустым. Обнаружение Pull Requests настроим отдельно в Build Configuration `1: PR code reviewer`.
 
+**Настройка очистки Checkout Directory**
+
+В разделе `Advanced Settings` установите следующие параметры:
+
+| Параметр | Значение |
+|---|---|
+| Clean policy | `Always` |
+| Clean files policy | `All untracked files` |
+
+**Clean policy: Always** — очистка рабочей директории перед каждой сборкой.
+
+**Clean files policy: All untracked files** — удаление всех неотслеживаемых Git файлов, включая файлы, исключённые через `.gitignore`.
+
+Данные настройки предотвращают попадание временных файлов, отчётов и других артефактов предыдущих сборок в последующие проверки качества и безопасности.
+
+Настройки применяются к сборкам, использующим данный VCS Root.
+
 [← Вернуться к основной документации](../README.md#teamcity-configuration) | [↑ К содержанию](#toc)
 
 ---
@@ -167,7 +184,7 @@ VCS Root создаётся на уровне проекта и может ис�
 | Build Configuration | Назначение | Документация |
 |---|---|---|
 | `1: PR code reviewer` | Проверка качества и безопасности исходного кода | [Настройка PR Code Reviewer](pr-code-reviewer.md) |
-| `2: Building & Deployment` | Сборка, проверка, публикация и подпись Docker-образа | [Настройка Building & Deployment](building-and-deployment.md) |
+| `2: Building & Deployment` | Сборка, проверка, формирование и передача SBOM, публикация и подпись Docker-образа | [Настройка Building & Deployment](building-and-deployment.md) |
 
 [← Вернуться к основной документации](../README.md#teamcity-configuration) | [↑ К содержанию](#toc)
 
