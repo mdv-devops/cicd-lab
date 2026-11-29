@@ -14,13 +14,14 @@
 - [4. Настройка Build Triggers](#build-triggers)
 - [5. Настройка Commit Status Publisher](#commit-status-publisher)
 - [6. Настройка Build Steps](#build-steps)
-  - [6.1. SonarScanner Begin](#sonarscanner-begin)
-  - [6.2. Restore](#restore)
-  - [6.3. Build](#build)
-  - [6.4. Test](#test)
-  - [6.5. SonarScanner End](#sonarscanner-end)
-  - [6.6. Coverage Report](#coverage-report)
-  - [6.7. Trivy Dependency Scan](#trivy-dependency-scan)
+  - [6.1. Gitleaks Secret Scan](#gitleaks-secret-scan)
+  - [6.2. SonarScanner Begin](#sonarscanner-begin)
+  - [6.3. Restore](#restore)
+  - [6.4. Build](#build)
+  - [6.5. Test](#test)
+  - [6.6. SonarScanner End](#sonarscanner-end)
+  - [6.7. Coverage Report](#coverage-report)
+  - [6.8. Trivy Dependency Scan](#trivy-dependency-scan)
 - [7. Настройка Build Report Tabs](#build-report-tabs)
 - [8. Проверка работы PR code reviewer](#pipeline-verification)
 
@@ -30,7 +31,7 @@
 
 ## 1. Создание Build Configuration `PR code reviewer`
 
-Первая Build Configuration предназначена для автоматической проверки исходного кода перед объединением Pull Request.
+Первая Build Configuration предназначена для обнаружения секретов и автоматической проверки исходного кода перед объединением Pull Request.
 
 **Шаг 1. Создание Build Configuration**
 
@@ -234,15 +235,175 @@
 
 ## 6. Настройка Build Steps
 
-В Build Configuration `1: PR code reviewer` используются семь последовательных шагов для сборки приложения, тестирования, анализа качества кода и проверки зависимостей на уязвимости.
+В Build Configuration `1: PR code reviewer` используются восемь последовательных шагов для обнаружения секретов, сборки приложения, тестирования, анализа качества кода и проверки зависимостей на уязвимости.
 
 Перейдите в `global → 1: PR code reviewer → Build Steps`.
 
+<a name="gitleaks-secret-scan"></a>
+
+### 6.1. Gitleaks Secret Scan
+
+Первый Build Step предназначен для обнаружения захардкоженных паролей, токенов, API-ключей и приватных ключей до сборки приложения.
+
+На Build Agent должен быть установлен Gitleaks версии 8.30.1. Проверить установку можно командой:
+
+```bash
+gitleaks version
+```
+
+Сканирование выполняется в режиме `dir` по файлам Checkout Directory без анализа истории Git. Для удаления артефактов предыдущих сборок используются [настройки очистки VCS Root](teamcity.md#create-vcs-root).
+
+<a name="gitleaks-configuration"></a>
+
+**Шаг 1. Создание централизованного параметра**
+
+Перейдите в `Administration → Projects → global → Parameters` и нажмите `Add new parameter`.
+
+| Параметр | Значение |
+|---|---|
+| Name | `env.GITLEAKS_CONFIG` |
+| Kind | Environment variable |
+| Type | Text |
+| Display | Hidden |
+| Read-only | Включено |
+| Label | Gitleaks Configuration |
+| Description | Centralized Gitleaks secret scanning configuration |
+
+Параметр наследуется Build Configurations проекта. Конфигурация хранится в TeamCity, а не в проверяемом репозитории или постоянном файле на агенте. Hidden и Read-only не заменяют ограничение прав на изменение настроек проекта.
+
+**Шаг 2. Настройка правил обнаружения секретов**
+
+В поле `Value` добавьте конфигурацию v6:
+
+```toml
+title = "DevSecOps Lab Secret Detection"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "hardcoded-password"
+description = "Hardcoded password in configuration"
+regex = '''(?i)\b[\w.-]*(?:password|passwd|pwd)["']?[ \t]*[:=][ \t]*("?\$\([^)\r\n]+\)"?[^"'\s,;#]*|\\?\$\{[^}\r\n]+\}[^\s,;#]*|"[^"\r\n]+"|'[^'\r\n]+'|[^"'\s,;#]+)'''
+secretGroup = 1
+keywords = ["password", "passwd", "pwd"]
+
+[[rules.allowlists]]
+description = "Environment variable references"
+regexTarget = "secret"
+regexes = [
+    '''^["']?\\?\$\{[A-Za-z_][A-Za-z0-9_]*(?::\?[^}]*)?\}["']?$''',
+    '''^["']?\$[A-Za-z_][A-Za-z0-9_]*["']?$'''
+]
+
+[[rules.allowlists]]
+description = "Safe dynamic password generation and retrieval"
+regexTarget = "secret"
+regexes = [
+    '''^"?\$\([ \t]*openssl[ \t]+rand[ \t]+-(?:hex|base64)[ \t]+[0-9]+[ \t]*\)"?$''',
+    '''^"?\$\([ \t]*cat[ \t]+(?:/[A-Za-z0-9_./-]+|"\$\{[A-Za-z_][A-Za-z0-9_]*\}")[ \t]*\)"?$'''
+]
+
+[[rules.allowlists]]
+description = "PostgreSQL variable substitution"
+regexTarget = "match"
+regexes = [
+    '''(?i)^PASSWORD[ \t]+:'[A-Za-z_][A-Za-z_0-9]*'$'''
+]
+
+[[rules]]
+id = "dockerfile-legacy-password"
+description = "Hardcoded password in legacy Dockerfile ENV instruction"
+regex = '''(?im)^[ \t]*ENV[ \t]+[\w.-]*(?:password|passwd|pwd)[ \t]+("[^"\r\n]+"|'[^'\r\n]+'|[^"'\s]+)'''
+secretGroup = 1
+keywords = ["password", "passwd", "pwd"]
+
+[[rules.allowlists]]
+description = "Environment variable references"
+regexTarget = "secret"
+regexes = [
+    '''^["']?\$\{[A-Za-z_][A-Za-z0-9_]*\}["']?$''',
+    '''^["']?\$[A-Za-z_][A-Za-z0-9_]*["']?$'''
+]
+```
+
+Стандартные правила сохраняются через `useDefault = true`. Дополнительные правила обнаруживают простые и сложные пароли в JSON, YAML, ENV, Bash и Dockerfile, включая устаревший синтаксис ENV. Исключения учитывают поддерживаемые ссылки на переменные, генерацию через `openssl rand`, чтение через `cat` и подстановки PostgreSQL.
+
+Стандартный глобальный allowlist сохраняется. Некоторые значения, например повторяющиеся буквы без кавычек, и имена ключей вроде `password_hash` могут не обнаруживаться. Регулярные выражения не выполняют семантический анализ всех форматов и не гарантируют обнаружение всех секретов.
+
+Сохраните параметр и проверьте его наследование в `global → 1: PR code reviewer → Parameters`.
+
+**Шаг 3. Добавление Build Step**
+
+Перейдите в `global → 1: PR code reviewer → Build Steps`, нажмите `Add build step` и укажите:
+
+| Параметр | Значение |
+|---|---|
+| Runner type | `Command Line` |
+| Step name | `Gitleaks Secret Scan` |
+| Run | `Custom script` |
+| Execute step | `If all previous steps finished successfully` |
+| Working directory | Оставить пустым (Checkout Directory) |
+
+**Шаг 4. Добавление скрипта**
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "=== Gitleaks Secret Scan ==="
+
+: "${GITLEAKS_CONFIG:?GITLEAKS_CONFIG is required}"
+
+CONFIG_DIR=$(mktemp -d)
+trap 'rm -rf "$CONFIG_DIR"' EXIT
+
+CONFIG_FILE="$CONFIG_DIR/gitleaks.toml"
+IGNORE_FILE="$CONFIG_DIR/.gitleaksignore"
+
+printf '%s\n' "$GITLEAKS_CONFIG" > "$CONFIG_FILE"
+touch "$IGNORE_FILE"
+
+echo "Gitleaks version:"
+gitleaks version
+
+echo "=== Scanning repository ==="
+
+gitleaks dir . --config "$CONFIG_FILE" --gitleaks-ignore-path "$IGNORE_FILE" --ignore-gitleaks-allow --redact=100 --exit-code 1
+
+echo "=== Secret Scan PASSED ==="
+```
+
+| Параметр | Назначение |
+|---|---|
+| `dir .` | Сканирование файлов рабочего каталога |
+| `--config` | Использование централизованной конфигурации |
+| `--gitleaks-ignore-path` | Использование пустого временного файла исключений вместо файла из репозитория |
+| `--ignore-gitleaks-allow` | Игнорирование комментариев `gitleaks:allow` |
+| `--redact=100` | Маскирование обнаруженных значений |
+| `--exit-code 1` | Неуспешное завершение при обнаружении секретов |
+
+Временный каталог удаляется через `trap` при завершении скрипта. Детализированный вывод `--verbose` отключён; отдельный отчёт не публикуется. Это снижает риск попадания секретов в Build Log, но не является гарантией отсутствия чувствительных данных в любом диагностическом выводе.
+
+**Шаг 5. Сохранение и порядок выполнения**
+
+Нажмите `Save` и переместите `Gitleaks Secret Scan` на первое место перед `SonarScanner Begin`.
+
+При отсутствии находок скрипт завершится успешно. При обнаружении секрета или ошибке сканирования Build Step завершится с ошибкой. Последующие шаги, требующие успешного выполнения предыдущих, не запускаются. Шаг `Coverage Report` настроен на запуск даже при ошибках и может попытаться сформировать отчёт при отсутствии данных покрытия.
+
+**Шаг 6. Проверка результата**
+
+Запустите сборку ветки `preprod` и проверьте Build Log. В лабораторном окружении с конфигурацией v6 получен результат `no leaks found` и `Secret Scan PASSED`. Негативный сценарий с тестовым PR необходимо проверить отдельно.
+
+[← Вернуться к основной документации](../README.md#pr-code-reviewer) | [↑ К содержанию](#toc)
+
+---
+
 <a name="sonarscanner-begin"></a>
 
-### 6.1. SonarScanner Begin
+### 6.2. SonarScanner Begin
 
-Первый шаг инициализирует анализ исходного кода в SonarQube. Он определяет, выполняется ли сборка для ветки `preprod` или Pull Request, и передаёт соответствующие параметры в SonarScanner.
+Этот шаг инициализирует анализ исходного кода в SonarQube. Он определяет, выполняется ли сборка для ветки `preprod` или Pull Request, и передаёт соответствующие параметры в SonarScanner.
 
 **Шаг 1. Добавление Build Step**
 
@@ -321,7 +482,7 @@ SonarScanner инициализирован. После выполнения ш�
 
 <a name="restore"></a>
 
-### 6.2. Restore
+### 6.3. Restore
 
 Этот шаг восстанавливает NuGet-зависимости, необходимые для сборки и тестирования .NET-приложения.
 
@@ -351,7 +512,7 @@ SonarScanner инициализирован. После выполнения ш�
 
 <a name="build"></a>
 
-### 6.3. Build
+### 6.4. Build
 
 На этом этапе выполняется компиляция .NET-приложения в конфигурации `Release`.
 
@@ -385,7 +546,7 @@ SonarScanner инициализирован. После выполнения ш�
 
 <a name="test"></a>
 
-### 6.4. Test
+### 6.5. Test
 
 На этом этапе выполняются автоматизированные тесты .NET-приложения и собираются данные о покрытии кода.
 
@@ -466,7 +627,7 @@ SonarScanner инициализирован. После выполнения ш�
 
 <a name="sonarscanner-end"></a>
 
-### 6.5. SonarScanner End
+### 6.6. SonarScanner End
 
 Этот шаг завершает анализ исходного кода в SonarQube, начатый на этапе `SonarScanner Begin`.
 
@@ -522,7 +683,7 @@ dotnet-sonarscanner end \
 
 <a name="coverage-report"></a>
 
-### 6.6. Coverage Report
+### 6.7. Coverage Report
 
 На этом этапе формируется HTML-отчёт о покрытии исходного кода автоматизированными тестами.
 
@@ -615,7 +776,7 @@ HTML-отчёт можно скачать и открыть в браузере,
 
 <a name="trivy-dependency-scan"></a>
 
-### 6.7. Trivy Dependency Scan
+### 6.8. Trivy Dependency Scan
 
 На этом этапе выполняется проверка зависимостей проекта на известные уязвимости с помощью **Trivy**.
 
@@ -778,7 +939,7 @@ TeamCity позволяет отображать HTML-отчёты непоср�
 - **Coverage Report** — отчёт о покрытии кода автоматизированными тестами, сформированный ReportGenerator.
 - **Trivy Report** — отчёт об обнаруженных уязвимостях зависимостей, сформированный Trivy.
 
-Для отображения отчётов необходимо предварительно настроить их публикацию через `Artifact paths`, как описано в разделах 3.8.6 и 3.8.7.
+Для отображения отчётов необходимо предварительно настроить их публикацию через `Artifact paths`, как описано в разделах [6.7](#coverage-report) и [6.8](#trivy-dependency-scan).
 
 **Шаг 1. Открытие настроек Report Tabs**
 
@@ -852,10 +1013,11 @@ TeamCity позволяет отображать HTML-отчёты непоср�
 
 Перейдите в `global → 1: PR code reviewer` и откройте запущенную сборку.
 
-Убедитесь, что все семь Build Steps выполнены успешно:
+Убедитесь, что все восемь Build Steps выполнены успешно:
 
 | Build Step | Ожидаемый результат |
 |---|---|
+| Gitleaks Secret Scan | Секреты не обнаружены согласно настроенным правилам |
 | SonarScanner Begin | Анализ SonarQube инициализирован |
 | Restore | NuGet-зависимости восстановлены |
 | Build | Приложение успешно скомпилировано |
@@ -881,6 +1043,7 @@ TeamCity позволяет отображать HTML-отчёты непоср�
 
 | Вкладка | Содержимое |
 |---|---|
+| Build Log | Результат Gitleaks Secret Scan |
 | Tests | Результаты автоматизированных тестов |
 | Coverage Report | HTML-отчёт о покрытии кода |
 | Trivy Report | HTML-отчёт об уязвимостях зависимостей |
@@ -898,6 +1061,7 @@ TeamCity позволяет отображать HTML-отчёты непоср�
 
 | Сценарий | Ожидаемый результат |
 |---|---|
+| Обнаружен секрет Gitleaks | Сборка заблокирована |
 | Ошибка компиляции | Сборка заблокирована |
 | Неуспешный тест | Сборка заблокирована |
 | Quality Gate не пройден | Сборка заблокирована |
