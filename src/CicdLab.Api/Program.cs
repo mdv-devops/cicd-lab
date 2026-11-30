@@ -6,6 +6,7 @@ var app = builder.Build();
 
 app.MapProductEndpoints();
 app.MapOrderEndpoints();
+app.MapShippingEndpoints();
 app.MapGet("/", () => Results.Ok(new
 {
     service = "cicd-lab-api",
