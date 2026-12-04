@@ -1,0 +1,12 @@
+database:
+  host: localhost
+  port: 5432
+  name: cicdlab
+  username: cicdlab
+  password: "SuperSecretPassword2026!"
+auth:
+  host: localhost
+  port: 1234
+  name: cicdlab
+  username: cicdlab
+  password: "#te$t@uthPas$"
